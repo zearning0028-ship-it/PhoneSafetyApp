@@ -71,12 +71,20 @@ public class TrackerService extends Service {
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
         createNotificationChannel();
         startForeground(101, buildForegroundNotification());
+        ServiceStarter.scheduleWatchdog(this);
+        handler.removeCallbacks(loopRunnable);
         handler.post(loopRunnable);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        ServiceStarter.startTrackerService(this);
     }
 
     @Override
@@ -217,7 +225,6 @@ public class TrackerService extends Service {
             return;
         }
         if (!isLocationEnabled()) {
-            // Location is OFF: keep pendingRequest = true and wait until location turns ON
             return;
         }
         if (isFetchingLocation) return;
@@ -280,7 +287,6 @@ public class TrackerService extends Service {
     }
 
     private void completeOneShotSend(Location loc) {
-        // Mark completed first so it sends ONLY ONCE even if location stays ON
         setPendingRequest(false);
         isFetchingLocation = false;
 
