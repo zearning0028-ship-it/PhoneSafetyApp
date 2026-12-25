@@ -10,15 +10,27 @@ import android.os.SystemClock;
 public class ServiceStarter {
 
     private static final int WATCHDOG_REQ_CODE = 7001;
-    private static final long WATCHDOG_INTERVAL_MS = 5 * 60 * 1000L; // har 5 minute mein check
+    private static final long WATCHDOG_INTERVAL_MS = 2 * 60 * 1000L; // har 2 minute mein check
 
-    public static void startTrackerService(Context context) {
+    public static void startPollService(Context context) {
         try {
-            Intent serviceIntent = new Intent(context, TrackerService.class);
+            Intent intent = new Intent(context, TelegramPollService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(serviceIntent);
+                context.startForegroundService(intent);
             } else {
-                context.startService(serviceIntent);
+                context.startService(intent);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void startLocationSender(Context context) {
+        try {
+            Intent intent = new Intent(context, LocationSenderService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
             }
         } catch (Exception ignored) {
         }
@@ -36,13 +48,17 @@ public class ServiceStarter {
             }
             PendingIntent pi = PendingIntent.getBroadcast(context, WATCHDOG_REQ_CODE, intent, flags);
 
-            long triggerAt = SystemClock.elapsedRealtime() + WATCHDOG_INTERVAL_MS;
-            am.setInexactRepeating(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    triggerAt,
-                    WATCHDOG_INTERVAL_MS,
-                    pi
-            );
+            long triggerAt = SystemClock.elapsedRealtime() + 30000L;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            } else {
+                am.setInexactRepeating(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        triggerAt,
+                        WATCHDOG_INTERVAL_MS,
+                        pi
+                );
+            }
         } catch (Exception ignored) {
         }
     }

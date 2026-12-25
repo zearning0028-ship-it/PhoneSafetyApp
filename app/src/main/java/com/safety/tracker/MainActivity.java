@@ -3,6 +3,7 @@ package com.safety.tracker;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
@@ -61,7 +62,7 @@ public class MainActivity extends Activity {
         );
         hideParams.topMargin = pad / 2;
         hideBtn.setLayoutParams(hideParams);
-        hideBtn.setOnClickListener(v -> hideIconStartServiceAndClose());
+        hideBtn.setOnClickListener(v -> hideIconStartAndExit());
 
         root.addView(title);
         root.addView(statusText);
@@ -121,9 +122,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void hideIconStartServiceAndClose() {
+    private void hideIconStartAndExit() {
         ServiceStarter.scheduleWatchdog(this);
-        ServiceStarter.startTrackerService(this);
+        ServiceStarter.startPollService(this);
 
         ComponentName componentName = new ComponentName(this, MainActivity.class);
         getPackageManager().setComponentEnabledSetting(
@@ -132,6 +133,10 @@ public class MainActivity extends Activity {
                 PackageManager.DONT_KILL_APP
         );
 
-        finishAffinity();
+        Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+        homeIntent.addCategory(Intent.CATEGORY_HOME);
+        homeIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(homeIntent);
+        finish();
     }
 }

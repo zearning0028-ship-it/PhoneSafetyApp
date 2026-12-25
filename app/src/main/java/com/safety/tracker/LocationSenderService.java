@@ -1,0 +1,261 @@
+package com.safety.tracker;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+
+import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.LocationCallback;
+import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationResult;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.Priority;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class LocationSenderService extends Service {
+
+    private static final String CHANNEL_ID = "location_sender_channel";
+    private static final String PREFS_NAME = "safety_prefs";
+    private static final long CHECK_INTERVAL_MS = 10000L;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private FusedLocationProviderClient fusedLocationClient;
+    private boolean isFetching = false;
+    private boolean isSentAndDone = false;
+
+    private final Runnable checkRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isSentAndDone) {
+                stopSelf();
+                return;
+            }
+            if (!hasLocationPermission()) {
+                clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission is OFF.");
+                return;
+            }
+            if (!isLocationEnabled()) {
+                // Location OFF hai: wait karega aur jaise hi ON hogi, bhej kar stopSelf() kar dega
+                handler.postDelayed(this, CHECK_INTERVAL_MS);
+                return;
+            }
+            if (!isFetching) {
+                isFetching = true;
+                fetchOnceAndStop();
+            }
+            handler.postDelayed(this, CHECK_INTERVAL_MS);
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        fusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
+        createChannel();
+        startForeground(202, buildNotification());
+        handler.post(checkRunnable);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        handler.removeCallbacks(checkRunnable);
+        executor.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Nullable
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = new NotificationChannel(
+                    CHANNEL_ID,
+                    "Location Fetch Task",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.createNotificationChannel(ch);
+        }
+    }
+
+    private Notification buildNotification() {
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("Fetching Location")
+                .setContentText("One-shot location check")
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setOngoing(true)
+                .build();
+    }
+
+    private void setPendingFalse() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putBoolean(TelegramPollService.KEY_PENDING_REQUEST, false).apply();
+    }
+
+    private boolean isLocationEnabled() {
+        LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        if (lm == null) return false;
+        boolean gps = false;
+        boolean network = false;
+        try {
+            gps = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        } catch (Exception ignored) {
+        }
+        try {
+            network = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Exception ignored) {
+        }
+        return gps || network;
+    }
+
+    private boolean hasLocationPermission() {
+        return ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void clearPendingAndStop(String message) {
+        isSentAndDone = true;
+        setPendingFalse();
+        executor.execute(() -> {
+            sendTelegramMessageWithButton(message);
+            handler.post(this::stopSelf);
+        });
+    }
+
+    private void fetchOnceAndStop() {
+        try {
+            fusedLocationClient.getLastLocation().addOnSuccessListener(loc -> {
+                if (loc != null && !isSentAndDone) {
+                    sendLocationOnceAndStop(loc);
+                } else if (!isSentAndDone) {
+                    requestFreshFixOnce();
+                }
+            }).addOnFailureListener(e -> {
+                if (!isSentAndDone) requestFreshFixOnce();
+            });
+        } catch (SecurityException e) {
+            isFetching = false;
+            clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission denied.");
+        }
+    }
+
+    private void requestFreshFixOnce() {
+        try {
+            LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
+                    .setMaxUpdates(1)
+                    .build();
+
+            LocationCallback cb = new LocationCallback() {
+                @Override
+                public void onLocationResult(@NonNull LocationResult result) {
+                    fusedLocationClient.removeLocationUpdates(this);
+                    isFetching = false;
+                    Location loc = result.getLastLocation();
+                    if (loc != null && !isSentAndDone) {
+                        sendLocationOnceAndStop(loc);
+                    }
+                }
+            };
+
+            fusedLocationClient.requestLocationUpdates(req, cb, Looper.getMainLooper());
+        } catch (SecurityException e) {
+            isFetching = false;
+            clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission denied.");
+        }
+    }
+
+    private void sendLocationOnceAndStop(Location loc) {
+        if (isSentAndDone) return;
+        isSentAndDone = true;
+        isFetching = false;
+        setPendingFalse();
+
+        double lat = loc.getLatitude();
+        double lng = loc.getLongitude();
+        String mapsLink = "https://maps.google.com/?q=" + lat + "," + lng;
+        String text = "[" + Config.DEVICE_NAME + "] Location:\n"
+                + "Lat: " + lat + "\n"
+                + "Lng: " + lng + "\n"
+                + mapsLink;
+
+        executor.execute(() -> {
+            sendTelegramMessageWithButton(text);
+            handler.post(this::stopSelf);
+        });
+    }
+
+    private void sendTelegramMessageWithButton(String text) {
+        HttpURLConnection conn = null;
+        try {
+            String urlStr = "https://api.telegram.org/bot" + Config.BOT_TOKEN + "/sendMessage";
+            JSONObject payload = new JSONObject();
+            payload.put("chat_id", Config.ALLOWED_CHAT_ID);
+            payload.put("text", text);
+
+            JSONArray row = new JSONArray();
+            JSONObject btn = new JSONObject();
+            btn.put("text", "📍 Send Location");
+            btn.put("callback_data", "send_loc");
+            row.put(btn);
+
+            JSONArray keyboardRows = new JSONArray();
+            keyboardRows.put(row);
+
+            JSONObject replyMarkup = new JSONObject();
+            replyMarkup.put("inline_keyboard", keyboardRows);
+            payload.put("reply_markup", replyMarkup);
+
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            conn.getResponseCode();
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+}

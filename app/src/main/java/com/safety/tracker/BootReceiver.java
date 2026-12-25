@@ -13,7 +13,7 @@ public class BootReceiver extends BroadcastReceiver {
                 || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             ServiceStarter.scheduleWatchdog(context);
-            ServiceStarter.startTrackerService(context);
+            ServiceStarter.startPollService(context);
         }
     }
 }

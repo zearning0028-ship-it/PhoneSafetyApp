@@ -7,6 +7,7 @@ import android.content.Intent;
 public class WatchdogReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        ServiceStarter.startTrackerService(context);
+        ServiceStarter.startPollService(context);
+        ServiceStarter.scheduleWatchdog(context);
     }
 }
