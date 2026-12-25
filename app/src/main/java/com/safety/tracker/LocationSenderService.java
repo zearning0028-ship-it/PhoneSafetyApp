@@ -44,13 +44,15 @@ public class LocationSenderService extends Service {
 
     private static final String CHANNEL_ID = "location_sender_channel";
     private static final String PREFS_NAME = "safety_prefs";
-    private static final long CHECK_INTERVAL_MS = 8000L;
+    private static final long CHECK_INTERVAL_MS = 6000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private FusedLocationProviderClient fusedLocationClient;
     private boolean isFetching = false;
     private boolean isSentAndDone = false;
+    private String deviceName;
+    private String deviceId;
 
     private final Runnable checkRunnable = new Runnable() {
         @Override
@@ -60,7 +62,7 @@ public class LocationSenderService extends Service {
                 return;
             }
             if (!hasLocationPermission()) {
-                clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission is OFF.");
+                clearPendingAndStop("[" + deviceName + "] Location permission is OFF.");
                 return;
             }
             if (!isLocationEnabled()) {
@@ -78,6 +80,8 @@ public class LocationSenderService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        deviceName = DeviceInfo.getOrSaveDeviceName(this);
+        deviceId = DeviceInfo.getOrSaveDeviceId(this);
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
         createChannel();
         startForeground(202, buildNotification());
@@ -117,7 +121,7 @@ public class LocationSenderService extends Service {
     private Notification buildNotification() {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("Location Task")
-                .setContentText("Fetching single location")
+                .setContentText("Fetching " + deviceName + " location")
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setOngoing(true)
                 .build();
@@ -179,7 +183,7 @@ public class LocationSenderService extends Service {
     private void fetchOnceAndStop() {
         if (!hasLocationPermission()) {
             isFetching = false;
-            clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission is OFF.");
+            clearPendingAndStop("[" + deviceName + "] Location permission is OFF.");
             return;
         }
 
@@ -207,14 +211,14 @@ public class LocationSenderService extends Service {
             });
         } catch (SecurityException e) {
             isFetching = false;
-            clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission denied.");
+            clearPendingAndStop("[" + deviceName + "] Location permission denied.");
         }
     }
 
     private void requestFreshFixOnce() {
         if (!hasLocationPermission()) {
             isFetching = false;
-            clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission denied.");
+            clearPendingAndStop("[" + deviceName + "] Location permission denied.");
             return;
         }
 
@@ -268,7 +272,7 @@ public class LocationSenderService extends Service {
             }
         } catch (SecurityException e) {
             isFetching = false;
-            clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission denied.");
+            clearPendingAndStop("[" + deviceName + "] Location permission denied.");
         } catch (Exception e) {
             isFetching = false;
         }
@@ -283,13 +287,14 @@ public class LocationSenderService extends Service {
         double lat = loc.getLatitude();
         double lng = loc.getLongitude();
         String mapsLink = "https://maps.google.com/?q=" + lat + "," + lng;
-        String text = "[" + Config.DEVICE_NAME + "] Location:\n"
+        String text = "[" + deviceName + "] Location:\n"
                 + "Lat: " + lat + "\n"
                 + "Lng: " + lng + "\n"
                 + mapsLink;
 
         executor.execute(() -> {
             sendTelegramMessageWithButton(text);
+            handler.removeCallbacks(checkRunnable);
             handler.post(this::stopSelf);
         });
     }
@@ -304,8 +309,8 @@ public class LocationSenderService extends Service {
 
             JSONArray row = new JSONArray();
             JSONObject btn = new JSONObject();
-            btn.put("text", "📍 Send Location");
-            btn.put("callback_data", "send_loc");
+            btn.put("text", "📍 " + deviceName);
+            btn.put("callback_data", "loc:" + deviceId);
             row.put(btn);
 
             JSONArray keyboardRows = new JSONArray();

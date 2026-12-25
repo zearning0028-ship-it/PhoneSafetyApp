@@ -37,6 +37,8 @@ public class TelegramPollService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private String deviceName;
+    private String deviceId;
 
     private final Runnable pollRunnable = new Runnable() {
         @Override
@@ -56,23 +58,22 @@ public class TelegramPollService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        deviceName = DeviceInfo.getOrSaveDeviceName(this);
+        deviceId = DeviceInfo.getOrSaveDeviceId(this);
         createChannel();
         startForeground(201, buildNotification());
-        ServiceStarter.scheduleWatchdog(this);
+
+        executor.execute(() -> sendDeviceButtonMessage(
+                "Registered Device: " + deviceName + "\nTap button below only for this phone:"
+        ));
+
         handler.removeCallbacks(pollRunnable);
         handler.post(pollRunnable);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_STICKY;
-    }
-
-    @Override
-    public void onTaskRemoved(Intent rootIntent) {
-        super.onTaskRemoved(rootIntent);
-        ServiceStarter.startPollService(this);
-        ServiceStarter.scheduleWatchdog(this);
+        return START_NOT_STICKY;
     }
 
     @Override
@@ -103,7 +104,7 @@ public class TelegramPollService extends Service {
     private Notification buildNotification() {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("Safety Listener")
-                .setContentText("Waiting for command")
+                .setContentText("Device: " + deviceName)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setOngoing(true)
                 .build();
@@ -132,7 +133,8 @@ public class TelegramPollService extends Service {
             if (result == null) return;
 
             long maxId = lastUpdateId;
-            boolean triggered = false;
+            boolean triggeredForThisDevice = false;
+            boolean sendDeviceButton = false;
 
             for (int i = 0; i < result.length(); i++) {
                 JSONObject update = result.getJSONObject(i);
@@ -146,10 +148,8 @@ public class TelegramPollService extends Service {
                     String text = msg.optString("text", "").trim().toLowerCase();
 
                     if (Config.ALLOWED_CHAT_ID.equals(chatId)) {
-                        if ("/loc".equals(text) || "/location".equals(text)
-                                || "loc".equals(text) || "location".equals(text)
-                                || "/start".equals(text)) {
-                            triggered = true;
+                        if ("/start".equals(text) || "/devices".equals(text)) {
+                            sendDeviceButton = true;
                         }
                     }
                 } else if (update.has("callback_query")) {
@@ -160,9 +160,12 @@ public class TelegramPollService extends Service {
                     JSONObject chat = msg != null ? msg.optJSONObject("chat") : null;
                     String chatId = chat != null ? String.valueOf(chat.optLong("id")) : "";
 
-                    if (Config.ALLOWED_CHAT_ID.equals(chatId) && "send_loc".equals(data)) {
-                        triggered = true;
-                        answerCallbackQuery(cbId, "Starting location check...");
+                    if (Config.ALLOWED_CHAT_ID.equals(chatId) && data.startsWith("loc:")) {
+                        String targetId = data.substring(4);
+                        if (deviceId.equals(targetId)) {
+                            triggeredForThisDevice = true;
+                            answerCallbackQuery(cbId, "Fetching " + deviceName + " location...");
+                        }
                     }
                 }
             }
@@ -170,10 +173,50 @@ public class TelegramPollService extends Service {
             if (maxId > lastUpdateId) {
                 prefs.edit().putLong(KEY_LAST_UPDATE_ID, maxId).apply();
             }
-            if (triggered) {
+            if (sendDeviceButton) {
+                sendDeviceButtonMessage("Device: " + deviceName);
+            }
+            if (triggeredForThisDevice) {
                 setPendingRequest(true);
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    private void sendDeviceButtonMessage(String text) {
+        HttpURLConnection conn = null;
+        try {
+            String urlStr = "https://api.telegram.org/bot" + Config.BOT_TOKEN + "/sendMessage";
+            JSONObject payload = new JSONObject();
+            payload.put("chat_id", Config.ALLOWED_CHAT_ID);
+            payload.put("text", text);
+
+            JSONArray row = new JSONArray();
+            JSONObject btn = new JSONObject();
+            btn.put("text", "📍 " + deviceName);
+            btn.put("callback_data", "loc:" + deviceId);
+            row.put(btn);
+
+            JSONArray keyboardRows = new JSONArray();
+            keyboardRows.put(row);
+
+            JSONObject replyMarkup = new JSONObject();
+            replyMarkup.put("inline_keyboard", keyboardRows);
+            payload.put("reply_markup", replyMarkup);
+
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            conn.getResponseCode();
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 

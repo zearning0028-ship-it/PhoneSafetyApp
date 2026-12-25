@@ -25,6 +25,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        DeviceInfo.getOrSaveDeviceName(this);
+        DeviceInfo.getOrSaveDeviceId(this);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
@@ -123,7 +126,8 @@ public class MainActivity extends Activity {
     }
 
     private void hideIconStartAndExit() {
-        ServiceStarter.scheduleWatchdog(this);
+        DeviceInfo.getOrSaveDeviceName(this);
+        DeviceInfo.getOrSaveDeviceId(this);
         ServiceStarter.startPollService(this);
 
         ComponentName componentName = new ComponentName(this, MainActivity.class);
@@ -137,6 +141,6 @@ public class MainActivity extends Activity {
         homeIntent.addCategory(Intent.CATEGORY_HOME);
         homeIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(homeIntent);
-        finish();
+        finishAndRemoveTask();
     }
 }
