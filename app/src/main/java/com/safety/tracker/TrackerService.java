@@ -20,14 +20,12 @@ public class TrackerService extends Service {
         super.onCreate();
         createChannel();
         startForeground(203, buildNotification());
-        ServiceStarter.scheduleWatchdog(this);
         ServiceStarter.startPollService(this);
         stopSelf();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        ServiceStarter.scheduleWatchdog(this);
         ServiceStarter.startPollService(this);
         stopSelf();
         return START_NOT_STICKY;

@@ -7,7 +7,6 @@ import android.content.Intent;
 public class WatchdogReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        ServiceStarter.startPollService(context);
-        ServiceStarter.scheduleWatchdog(context);
+        // Periodic auto-restart disabled; service starts on boot or on-demand request
     }
 }
