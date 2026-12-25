@@ -10,8 +10,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -42,7 +44,7 @@ public class LocationSenderService extends Service {
 
     private static final String CHANNEL_ID = "location_sender_channel";
     private static final String PREFS_NAME = "safety_prefs";
-    private static final long CHECK_INTERVAL_MS = 10000L;
+    private static final long CHECK_INTERVAL_MS = 8000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -62,7 +64,6 @@ public class LocationSenderService extends Service {
                 return;
             }
             if (!isLocationEnabled()) {
-                // Location OFF hai: wait karega aur jaise hi ON hogi, bhej kar stopSelf() kar dega
                 handler.postDelayed(this, CHECK_INTERVAL_MS);
                 return;
             }
@@ -115,8 +116,8 @@ public class LocationSenderService extends Service {
 
     private Notification buildNotification() {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("Fetching Location")
-                .setContentText("One-shot location check")
+                .setContentTitle("Location Task")
+                .setContentText("Fetching single location")
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setOngoing(true)
                 .build();
@@ -151,6 +152,7 @@ public class LocationSenderService extends Service {
     }
 
     private void clearPendingAndStop(String message) {
+        if (isSentAndDone) return;
         isSentAndDone = true;
         setPendingFalse();
         executor.execute(() -> {
@@ -159,16 +161,49 @@ public class LocationSenderService extends Service {
         });
     }
 
+    private Location getFallbackLastLocation() {
+        LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        if (lm == null) return null;
+        try {
+            Location net = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+            Location gps = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+            if (gps != null && net != null) {
+                return gps.getTime() >= net.getTime() ? gps : net;
+            }
+            return gps != null ? gps : net;
+        } catch (SecurityException ignored) {
+            return null;
+        }
+    }
+
     private void fetchOnceAndStop() {
+        if (!hasLocationPermission()) {
+            isFetching = false;
+            clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission is OFF.");
+            return;
+        }
+
         try {
             fusedLocationClient.getLastLocation().addOnSuccessListener(loc -> {
-                if (loc != null && !isSentAndDone) {
+                if (isSentAndDone) return;
+                if (loc != null) {
                     sendLocationOnceAndStop(loc);
-                } else if (!isSentAndDone) {
-                    requestFreshFixOnce();
+                } else {
+                    Location fb = getFallbackLastLocation();
+                    if (fb != null) {
+                        sendLocationOnceAndStop(fb);
+                    } else {
+                        requestFreshFixOnce();
+                    }
                 }
             }).addOnFailureListener(e -> {
-                if (!isSentAndDone) requestFreshFixOnce();
+                if (isSentAndDone) return;
+                Location fb = getFallbackLastLocation();
+                if (fb != null) {
+                    sendLocationOnceAndStop(fb);
+                } else {
+                    requestFreshFixOnce();
+                }
             });
         } catch (SecurityException e) {
             isFetching = false;
@@ -177,8 +212,14 @@ public class LocationSenderService extends Service {
     }
 
     private void requestFreshFixOnce() {
+        if (!hasLocationPermission()) {
+            isFetching = false;
+            clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission denied.");
+            return;
+        }
+
         try {
-            LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
+            LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 2000L)
                     .setMaxUpdates(1)
                     .build();
 
@@ -195,9 +236,41 @@ public class LocationSenderService extends Service {
             };
 
             fusedLocationClient.requestLocationUpdates(req, cb, Looper.getMainLooper());
+
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm != null) {
+                String provider = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+                        ? LocationManager.NETWORK_PROVIDER
+                        : LocationManager.GPS_PROVIDER;
+                if (lm.isProviderEnabled(provider)) {
+                    lm.requestSingleUpdate(provider, new LocationListener() {
+                        @Override
+                        public void onLocationChanged(@NonNull Location location) {
+                            isFetching = false;
+                            if (!isSentAndDone) {
+                                sendLocationOnceAndStop(location);
+                            }
+                        }
+
+                        @Override
+                        public void onStatusChanged(String provider, int status, Bundle extras) {
+                        }
+
+                        @Override
+                        public void onProviderEnabled(@NonNull String provider) {
+                        }
+
+                        @Override
+                        public void onProviderDisabled(@NonNull String provider) {
+                        }
+                    }, Looper.getMainLooper());
+                }
+            }
         } catch (SecurityException e) {
             isFetching = false;
             clearPendingAndStop("[" + Config.DEVICE_NAME + "] Location permission denied.");
+        } catch (Exception e) {
+            isFetching = false;
         }
     }
 
