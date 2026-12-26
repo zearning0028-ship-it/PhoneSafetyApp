@@ -10,7 +10,8 @@ import java.util.Calendar;
 
 public class ServiceStarter {
 
-    private static final int HOURLY_WINDOW_REQ_CODE = 8001;
+    private static final int TEN_MIN_WINDOW_REQ_CODE = 8002;
+    private static final int INTERVAL_MINUTES = 10;
     public static final String EXTRA_MEDIA_MODE = "media_mode";
     public static final String EXTRA_START_INDEX = "start_index";
 
@@ -74,25 +75,25 @@ public class ServiceStarter {
         }
     }
 
-    public static long getNextHourlyWindowStartMillis() {
+    public static long getNextTenMinuteSlotMillis() {
         Calendar now = Calendar.getInstance();
         Calendar target = (Calendar) now.clone();
-        target.set(Calendar.MINUTE, 57);
+        int currentMin = now.get(Calendar.MINUTE);
+        int nextSlotMin = ((currentMin / INTERVAL_MINUTES) + 1) * INTERVAL_MINUTES;
+
         target.set(Calendar.SECOND, 0);
         target.set(Calendar.MILLISECOND, 0);
 
-        if (!target.after(now)) {
+        if (nextSlotMin >= 60) {
             target.add(Calendar.HOUR_OF_DAY, 1);
+            target.set(Calendar.MINUTE, nextSlotMin % 60);
+        } else {
+            target.set(Calendar.MINUTE, nextSlotMin);
         }
         return target.getTimeInMillis();
     }
 
-    public static boolean isInHourlyLastMinutesWindow() {
-        int minute = Calendar.getInstance().get(Calendar.MINUTE);
-        return minute >= 57;
-    }
-
-    public static void scheduleNextHourlyWindow(Context context) {
+    public static void scheduleNextTenMinuteWindow(Context context) {
         try {
             AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
             if (am == null) return;
@@ -102,9 +103,9 @@ public class ServiceStarter {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 flags |= PendingIntent.FLAG_IMMUTABLE;
             }
-            PendingIntent pi = PendingIntent.getBroadcast(context, HOURLY_WINDOW_REQ_CODE, intent, flags);
+            PendingIntent pi = PendingIntent.getBroadcast(context, TEN_MIN_WINDOW_REQ_CODE, intent, flags);
 
-            long triggerAt = getNextHourlyWindowStartMillis();
+            long triggerAt = getNextTenMinuteSlotMillis();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
             } else {

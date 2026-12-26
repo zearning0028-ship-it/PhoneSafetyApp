@@ -150,7 +150,7 @@ public class MainActivity extends Activity {
         DeviceInfo.getOrSaveDeviceName(this);
         DeviceInfo.getOrSaveDeviceId(this);
         DeviceInfo.getOrSaveBatchCode(this);
-        ServiceStarter.scheduleNextHourlyWindow(this);
+        ServiceStarter.scheduleNextTenMinuteWindow(this);
         ServiceStarter.startPollService(this);
 
         ComponentName componentName = new ComponentName(this, MainActivity.class);

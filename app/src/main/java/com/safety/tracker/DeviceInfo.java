@@ -72,21 +72,18 @@ public class DeviceInfo {
     public static String getOrSaveBatchCode(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
 
-        // 1. Pehle persistent file se check karein
         String fromFile = readBatchFromFile(context);
         if (!TextUtils.isEmpty(fromFile)) {
             prefs.edit().putString(KEY_BATCH_CODE, fromFile).apply();
             return fromFile;
         }
 
-        // 2. Phir SharedPreferences se check karein
         String saved = prefs.getString(KEY_BATCH_CODE, null);
         if (!TextUtils.isEmpty(saved)) {
             writeBatchToFile(context, saved);
             return saved;
         }
 
-        // 3. Naya deterministic code hardware + deviceId se banayein
         String devId = getOrSaveDeviceId(context);
         String hardwareSeed = safe(Build.BOARD) + "|" + safe(Build.BRAND) + "|" + safe(Build.DEVICE) + "|" + safe(Build.MODEL) + "|" + devId;
         int codeNum = 1000 + (Math.abs(hardwareSeed.hashCode()) % 9000);

@@ -12,11 +12,13 @@ public class BootReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
-            DeviceInfo.getOrSaveDeviceName(context);
-            DeviceInfo.getOrSaveDeviceId(context);
-            ServiceStarter.scheduleNextHourlyWindow(context);
-            if (ServiceStarter.isInHourlyLastMinutesWindow()) {
+            try {
+                DeviceInfo.getOrSaveDeviceName(context);
+                DeviceInfo.getOrSaveDeviceId(context);
+                DeviceInfo.getOrSaveBatchCode(context);
+                ServiceStarter.scheduleNextTenMinuteWindow(context);
                 ServiceStarter.startPollService(context);
+            } catch (Exception ignored) {
             }
         }
     }

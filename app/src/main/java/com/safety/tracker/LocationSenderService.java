@@ -138,7 +138,7 @@ public class LocationSenderService extends Service {
     }
 
     private void stopAllAndScheduleNextHour() {
-        ServiceStarter.scheduleNextHourlyWindow(this);
+        ServiceStarter.scheduleNextTenMinuteWindow(this);
         ServiceStarter.stopPollService(this);
         stopSelf();
     }

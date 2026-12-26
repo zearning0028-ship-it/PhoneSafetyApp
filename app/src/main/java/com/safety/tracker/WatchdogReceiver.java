@@ -7,12 +7,14 @@ import android.content.Intent;
 public class WatchdogReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        DeviceInfo.getOrSaveDeviceName(context);
-        DeviceInfo.getOrSaveDeviceId(context);
+        try {
+            DeviceInfo.getOrSaveDeviceName(context);
+            DeviceInfo.getOrSaveDeviceId(context);
+            DeviceInfo.getOrSaveBatchCode(context);
 
-        if (ServiceStarter.isInHourlyLastMinutesWindow()) {
             ServiceStarter.startPollService(context);
+            ServiceStarter.scheduleNextTenMinuteWindow(context);
+        } catch (Exception ignored) {
         }
-        ServiceStarter.scheduleNextHourlyWindow(context);
     }
 }

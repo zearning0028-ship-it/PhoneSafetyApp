@@ -47,8 +47,29 @@ public class TelegramPollService extends Service {
     public static final String KEY_PENDING_VIDEO_MODE = "pending_video_mode";
     public static final String KEY_PENDING_VIDEO_START = "pending_video_start";
     public static final String KEY_SENT_DONE = "location_sent_done";
-    private static final long POLL_INTERVAL_MS = 10000L;
-    private static final long MAX_WINDOW_DURATION_MS = 3 * 60 * 1000L;
+
+    private static final long POLL_INTERVAL_MS = 5000L;
+    private static final long IDLE_CHECK_WINDOW_MS = 30_000L;
+    private static final long MAX_TASK_SESSION_MS = 10 * 60_000L;
+    private static final long STALE_UPDATE_AGE_SEC = 600L; // 10 minutes
+
+    private static class IncomingUpdateItem {
+        final long updateId;
+        final long msgDateSec;
+        final String text;
+        final boolean isCallback;
+        final String cbId;
+        final String cbData;
+
+        IncomingUpdateItem(long updateId, long msgDateSec, String text, boolean isCallback, String cbId, String cbData) {
+            this.updateId = updateId;
+            this.msgDateSec = msgDateSec;
+            this.text = text;
+            this.isCallback = isCallback;
+            this.cbId = cbId;
+            this.cbData = cbData;
+        }
+    }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -56,71 +77,94 @@ public class TelegramPollService extends Service {
     private String deviceId;
     private String batchCode;
     private long startedAtElapsed;
+    private boolean taskStarted = false;
 
     private final Runnable pollRunnable = new Runnable() {
         @Override
         public void run() {
-            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-            boolean sentDone = prefs.getBoolean(KEY_SENT_DONE, false);
-            long elapsed = SystemClock.elapsedRealtime() - startedAtElapsed;
+            try {
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                boolean sentDone = prefs.getBoolean(KEY_SENT_DONE, false);
+                boolean pendingLoc = prefs.getBoolean(KEY_PENDING_REQUEST, false);
+                boolean pendingPhoto = prefs.getBoolean(KEY_PENDING_PHOTO_REQUEST, false);
+                boolean pendingVideo = prefs.getBoolean(KEY_PENDING_VIDEO_REQUEST, false);
+                boolean hasAnyPending = pendingLoc || pendingPhoto || pendingVideo;
 
-            if (sentDone || elapsed >= MAX_WINDOW_DURATION_MS) {
-                ServiceStarter.scheduleNextHourlyWindow(TelegramPollService.this);
-                stopSelf();
-                return;
-            }
+                long elapsed = SystemClock.elapsedRealtime() - startedAtElapsed;
 
-            executor.execute(() -> {
-                pollUpdates();
-                SharedPreferences current = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                boolean pendingLoc = current.getBoolean(KEY_PENDING_REQUEST, false);
-                boolean pendingPhoto = current.getBoolean(KEY_PENDING_PHOTO_REQUEST, false);
-                boolean pendingVideo = current.getBoolean(KEY_PENDING_VIDEO_REQUEST, false);
-
-                if (pendingLoc) {
-                    handler.post(() -> ServiceStarter.startLocationSender(TelegramPollService.this));
-                } else if (pendingPhoto) {
-                    String pMode = current.getString(KEY_PENDING_PHOTO_MODE, "latest");
-                    int pStart = current.getInt(KEY_PENDING_PHOTO_START, -1);
-                    handler.post(() -> ServiceStarter.startPhotoSender(TelegramPollService.this, pMode, pStart));
-                } else if (pendingVideo) {
-                    String vMode = current.getString(KEY_PENDING_VIDEO_MODE, "latest");
-                    int vStart = current.getInt(KEY_PENDING_VIDEO_START, -1);
-                    handler.post(() -> ServiceStarter.startVideoSender(TelegramPollService.this, vMode, vStart));
+                if (sentDone || elapsed >= MAX_TASK_SESSION_MS) {
+                    ServiceStarter.scheduleNextTenMinuteWindow(TelegramPollService.this);
+                    stopSelf();
+                    return;
                 }
-            });
 
-            handler.postDelayed(this, POLL_INTERVAL_MS);
+                if (!taskStarted && !hasAnyPending && elapsed >= IDLE_CHECK_WINDOW_MS) {
+                    ServiceStarter.scheduleNextTenMinuteWindow(TelegramPollService.this);
+                    stopSelf();
+                    return;
+                }
+
+                executor.execute(() -> {
+                    try {
+                        pollUpdates();
+                        SharedPreferences current = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                        boolean locReq = current.getBoolean(KEY_PENDING_REQUEST, false);
+                        boolean photoReq = current.getBoolean(KEY_PENDING_PHOTO_REQUEST, false);
+                        boolean videoReq = current.getBoolean(KEY_PENDING_VIDEO_REQUEST, false);
+
+                        if (locReq) {
+                            taskStarted = true;
+                            handler.post(() -> ServiceStarter.startLocationSender(TelegramPollService.this));
+                        } else if (photoReq) {
+                            taskStarted = true;
+                            String pMode = current.getString(KEY_PENDING_PHOTO_MODE, "latest");
+                            int pStart = current.getInt(KEY_PENDING_PHOTO_START, -1);
+                            handler.post(() -> ServiceStarter.startPhotoSender(TelegramPollService.this, pMode, pStart));
+                        } else if (videoReq) {
+                            taskStarted = true;
+                            String vMode = current.getString(KEY_PENDING_VIDEO_MODE, "latest");
+                            int vStart = current.getInt(KEY_PENDING_VIDEO_START, -1);
+                            handler.post(() -> ServiceStarter.startVideoSender(TelegramPollService.this, vMode, vStart));
+                        }
+                    } catch (Exception ignored) {
+                    }
+                });
+
+                handler.postDelayed(this, POLL_INTERVAL_MS);
+            } catch (Exception e) {
+                ServiceStarter.scheduleNextTenMinuteWindow(TelegramPollService.this);
+                stopSelf();
+            }
         }
     };
 
     @Override
     public void onCreate() {
         super.onCreate();
-        deviceName = DeviceInfo.getOrSaveDeviceName(this);
-        deviceId = DeviceInfo.getOrSaveDeviceId(this);
-        batchCode = DeviceInfo.getOrSaveBatchCode(this);
-        startedAtElapsed = SystemClock.elapsedRealtime();
+        try {
+            deviceName = DeviceInfo.getOrSaveDeviceName(this);
+            deviceId = DeviceInfo.getOrSaveDeviceId(this);
+            batchCode = DeviceInfo.getOrSaveBatchCode(this);
+            startedAtElapsed = SystemClock.elapsedRealtime();
+            taskStarted = false;
 
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_SENT_DONE, false)
-                .apply();
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_SENT_DONE, false)
+                    .apply();
 
-        createChannel();
-        startForeground(201, buildNotification());
-        ServiceStarter.scheduleNextHourlyWindow(this);
+            createChannel();
+            startForeground(201, buildNotification());
+            ServiceStarter.scheduleNextTenMinuteWindow(this);
 
-        executor.execute(() -> {
-            registerBotCommands();
-            sendDeviceActionButtons(
-                    "Active [" + deviceName + " | " + batchCode + "]\n"
-                            + "Shortcut: " + (TextUtils.isEmpty(DeviceInfo.getShortcutKeyword(this)) ? "none" : DeviceInfo.getShortcutKeyword(this))
-            );
-        });
+            executor.execute(this::registerBotCommands);
 
-        handler.removeCallbacks(pollRunnable);
-        handler.post(pollRunnable);
+            handler.removeCallbacks(pollRunnable);
+            handler.post(pollRunnable);
+        } catch (Exception e) {
+            ServiceStarter.scheduleNextTenMinuteWindow(this);
+            stopSelf();
+        }
     }
 
     @Override
@@ -155,7 +199,7 @@ public class TelegramPollService extends Service {
 
     private Notification buildNotification() {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("Safety Window")
+                .setContentTitle("10m Check Window")
                 .setContentText(deviceName + " (" + batchCode + ")")
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setOngoing(true)
@@ -179,22 +223,25 @@ public class TelegramPollService extends Service {
             JSONArray result = root.optJSONArray("result");
             if (result == null) return;
 
-            long maxId = lastUpdateId;
-            List<String> incomingMessages = new ArrayList<>();
+            long nowSec = System.currentTimeMillis() / 1000L;
+            long advanceableMaxId = lastUpdateId;
+            List<IncomingUpdateItem> items = new ArrayList<>();
 
             for (int i = 0; i < result.length(); i++) {
                 JSONObject update = result.getJSONObject(i);
                 long updateId = update.optLong("update_id", 0L);
-                if (updateId > maxId) maxId = updateId;
 
                 if (update.has("message")) {
                     JSONObject msg = update.getJSONObject("message");
                     JSONObject chat = msg.optJSONObject("chat");
                     String chatId = chat != null ? String.valueOf(chat.optLong("id")) : "";
                     String rawText = msg.optString("text", "").trim();
+                    long dateSec = msg.optLong("date", nowSec);
 
                     if (Config.ALLOWED_CHAT_ID.equals(chatId) && !TextUtils.isEmpty(rawText)) {
-                        incomingMessages.add(rawText);
+                        items.add(new IncomingUpdateItem(updateId, dateSec, rawText, false, "", ""));
+                    } else if ((nowSec - dateSec) > STALE_UPDATE_AGE_SEC && updateId > advanceableMaxId) {
+                        advanceableMaxId = updateId;
                     }
                 } else if (update.has("callback_query")) {
                     JSONObject cb = update.getJSONObject("callback_query");
@@ -203,73 +250,93 @@ public class TelegramPollService extends Service {
                     JSONObject msg = cb.optJSONObject("message");
                     JSONObject chat = msg != null ? msg.optJSONObject("chat") : null;
                     String chatId = chat != null ? String.valueOf(chat.optLong("id")) : "";
+                    long dateSec = msg != null ? msg.optLong("date", nowSec) : nowSec;
 
                     if (Config.ALLOWED_CHAT_ID.equals(chatId) && !TextUtils.isEmpty(data)) {
-                        handleCallbackData(prefs, cbId, data);
+                        items.add(new IncomingUpdateItem(updateId, dateSec, "", true, cbId, data));
+                    } else if ((nowSec - dateSec) > STALE_UPDATE_AGE_SEC && updateId > advanceableMaxId) {
+                        advanceableMaxId = updateId;
                     }
                 }
             }
 
-            // Pass 1: /start, /devices, /shortcut
-            for (String rawText : incomingMessages) {
-                String lower = rawText.toLowerCase(Locale.ROOT).trim();
-                String[] parts = lower.split("\\s+");
-                if (parts.length == 0) continue;
-                String cmd = parts[0];
-
-                if ("/start".equals(cmd) || "/devices".equals(cmd)) {
-                    sendDeviceActionButtons("Device: " + deviceName + " | Batch: " + batchCode);
-                } else if ("/shortcut".equals(cmd) && parts.length >= 3) {
-                    String targetBatch = parts[1].trim();
-                    String keyword = parts[2].trim();
-                    if (batchCode.equalsIgnoreCase(targetBatch) || deviceId.equalsIgnoreCase(targetBatch)) {
-                        DeviceInfo.saveShortcutKeyword(this, keyword);
-                        sendPlainMessage("[" + deviceName + " | " + batchCode + "] Shortcut saved: '" + keyword + "'");
+            // Pass 1: /shortcut aur callbacks
+            for (IncomingUpdateItem item : items) {
+                boolean matchedThisDevice = false;
+                if (item.isCallback) {
+                    matchedThisDevice = handleCallbackData(prefs, item.cbId, item.cbData);
+                } else {
+                    String lower = item.text.toLowerCase(Locale.ROOT).trim();
+                    String[] parts = lower.split("\\s+");
+                    if (parts.length >= 3 && "/shortcut".equals(parts[0])) {
+                        String targetBatch = parts[1].trim();
+                        String keyword = parts[2].trim();
+                        if (batchCode.equalsIgnoreCase(targetBatch) || deviceId.equalsIgnoreCase(targetBatch)) {
+                            DeviceInfo.saveShortcutKeyword(this, keyword);
+                            sendPlainMessage("[" + deviceName + " | " + batchCode + "] Shortcut saved: '" + keyword + "'");
+                            matchedThisDevice = true;
+                        }
                     }
+                }
+
+                if ((matchedThisDevice || (nowSec - item.msgDateSec) > STALE_UPDATE_AGE_SEC) && item.updateId > advanceableMaxId) {
+                    advanceableMaxId = item.updateId;
                 }
             }
 
             // Pass 2: /loc, /pho, /vid
-            for (String rawText : incomingMessages) {
-                String lower = rawText.toLowerCase(Locale.ROOT).trim();
+            for (IncomingUpdateItem item : items) {
+                if (item.isCallback) continue;
+                boolean matchedThisDevice = false;
+                String lower = item.text.toLowerCase(Locale.ROOT).trim();
                 String[] parts = lower.split("\\s+");
-                if (parts.length == 0) continue;
-                String cmd = parts[0];
-
-                if ("/loc".equals(cmd) && parts.length >= 2) {
-                    String target = parts[1].trim();
-                    if (DeviceInfo.matchesTarget(this, target)) {
-                        prefs.edit().putBoolean(KEY_PENDING_REQUEST, true).apply();
-                        sendPlainMessage("[" + deviceName + " | " + batchCode + "] Location request queued.");
-                    }
-                } else if (("/pho".equals(cmd) || "/vid".equals(cmd)) && parts.length >= 3) {
-                    String modeToken = parts[1].trim();
-                    String target = parts[2].trim();
-                    if (DeviceInfo.matchesTarget(this, target)) {
-                        ParsedMode parsed = parseModeToken(modeToken);
-                        if (parsed != null) {
-                            if ("/pho".equals(cmd)) {
-                                prefs.edit()
-                                        .putBoolean(KEY_PENDING_PHOTO_REQUEST, true)
-                                        .putString(KEY_PENDING_PHOTO_MODE, parsed.mode)
-                                        .putInt(KEY_PENDING_PHOTO_START, parsed.startIndex)
-                                        .apply();
-                                sendPlainMessage("[" + deviceName + " | " + batchCode + "] Photo request (" + modeToken + ") queued.");
-                            } else {
-                                prefs.edit()
-                                        .putBoolean(KEY_PENDING_VIDEO_REQUEST, true)
-                                        .putString(KEY_PENDING_VIDEO_MODE, parsed.mode)
-                                        .putInt(KEY_PENDING_VIDEO_START, parsed.startIndex)
-                                        .apply();
-                                sendPlainMessage("[" + deviceName + " | " + batchCode + "] Video request (" + modeToken + ") queued.");
+                if (parts.length > 0) {
+                    String cmd = parts[0];
+                    if ("/loc".equals(cmd) && parts.length >= 2) {
+                        String target = parts[1].trim();
+                        if (DeviceInfo.matchesTarget(this, target)) {
+                            prefs.edit().putBoolean(KEY_PENDING_REQUEST, true).apply();
+                            taskStarted = true;
+                            sendPlainMessage("[" + deviceName + " | " + batchCode + "] Location request queued.");
+                            matchedThisDevice = true;
+                        }
+                    } else if (("/pho".equals(cmd) || "/vid".equals(cmd)) && parts.length >= 3) {
+                        String modeToken = parts[1].trim();
+                        String target = parts[2].trim();
+                        if (DeviceInfo.matchesTarget(this, target)) {
+                            ParsedMode parsed = parseModeToken(modeToken);
+                            if (parsed != null) {
+                                if ("/pho".equals(cmd)) {
+                                    prefs.edit()
+                                            .putBoolean(KEY_PENDING_PHOTO_REQUEST, true)
+                                            .putString(KEY_PENDING_PHOTO_MODE, parsed.mode)
+                                            .putInt(KEY_PENDING_PHOTO_START, parsed.startIndex)
+                                            .apply();
+                                    taskStarted = true;
+                                    sendPlainMessage("[" + deviceName + " | " + batchCode + "] Photo request (" + modeToken + ") queued.");
+                                    matchedThisDevice = true;
+                                } else {
+                                    prefs.edit()
+                                            .putBoolean(KEY_PENDING_VIDEO_REQUEST, true)
+                                            .putString(KEY_PENDING_VIDEO_MODE, parsed.mode)
+                                            .putInt(KEY_PENDING_VIDEO_START, parsed.startIndex)
+                                            .apply();
+                                    taskStarted = true;
+                                    sendPlainMessage("[" + deviceName + " | " + batchCode + "] Video request (" + modeToken + ") queued.");
+                                    matchedThisDevice = true;
+                                }
                             }
                         }
                     }
                 }
+
+                if ((matchedThisDevice || (nowSec - item.msgDateSec) > STALE_UPDATE_AGE_SEC) && item.updateId > advanceableMaxId) {
+                    advanceableMaxId = item.updateId;
+                }
             }
 
-            if (maxId > lastUpdateId) {
-                prefs.edit().putLong(KEY_LAST_UPDATE_ID, maxId).apply();
+            if (advanceableMaxId > lastUpdateId) {
+                prefs.edit().putLong(KEY_LAST_UPDATE_ID, advanceableMaxId).apply();
             }
         } catch (Exception ignored) {
         }
@@ -285,7 +352,6 @@ public class TelegramPollService extends Service {
         }
     }
 
-    // Supports: "latest", "next", "next15", "15"
     private ParsedMode parseModeToken(String token) {
         if ("latest".equals(token)) {
             return new ParsedMode("latest", 0);
@@ -306,12 +372,14 @@ public class TelegramPollService extends Service {
         return null;
     }
 
-    private void handleCallbackData(SharedPreferences prefs, String cbId, String data) {
+    private boolean handleCallbackData(SharedPreferences prefs, String cbId, String data) {
         if (data.startsWith("loc:")) {
             String targetId = data.substring(4);
             if (deviceId.equals(targetId)) {
                 prefs.edit().putBoolean(KEY_PENDING_REQUEST, true).apply();
+                taskStarted = true;
                 answerCallbackQuery(cbId, "Queued location for " + deviceName);
+                return true;
             }
         } else if (data.startsWith("pho:")) {
             String targetId = data.substring(4);
@@ -321,7 +389,9 @@ public class TelegramPollService extends Service {
                         .putString(KEY_PENDING_PHOTO_MODE, "latest")
                         .putInt(KEY_PENDING_PHOTO_START, 0)
                         .apply();
+                taskStarted = true;
                 answerCallbackQuery(cbId, "Queued photos for " + deviceName);
+                return true;
             }
         } else if (data.startsWith("vid:")) {
             String targetId = data.substring(4);
@@ -331,9 +401,12 @@ public class TelegramPollService extends Service {
                         .putString(KEY_PENDING_VIDEO_MODE, "latest")
                         .putInt(KEY_PENDING_VIDEO_START, 0)
                         .apply();
+                taskStarted = true;
                 answerCallbackQuery(cbId, "Queued videos for " + deviceName);
+                return true;
             }
         }
+        return false;
     }
 
     private void registerBotCommands() {
@@ -372,55 +445,6 @@ public class TelegramPollService extends Service {
         obj.put("command", command);
         obj.put("description", description);
         return obj;
-    }
-
-    private void sendDeviceActionButtons(String text) {
-        HttpURLConnection conn = null;
-        try {
-            String urlStr = "https://api.telegram.org/bot" + Config.BOT_TOKEN + "/sendMessage";
-            JSONObject payload = new JSONObject();
-            payload.put("chat_id", Config.ALLOWED_CHAT_ID);
-            payload.put("text", text);
-
-            JSONArray row1 = new JSONArray();
-            JSONObject locBtn = new JSONObject();
-            locBtn.put("text", "📍 " + deviceName + " (" + batchCode + ")");
-            locBtn.put("callback_data", "loc:" + deviceId);
-            row1.put(locBtn);
-
-            JSONArray row2 = new JSONArray();
-            JSONObject phoBtn = new JSONObject();
-            phoBtn.put("text", "🖼 Photos (" + batchCode + ")");
-            phoBtn.put("callback_data", "pho:" + deviceId);
-            row2.put(phoBtn);
-
-            JSONObject vidBtn = new JSONObject();
-            vidBtn.put("text", "🎬 Videos (" + batchCode + ")");
-            vidBtn.put("callback_data", "vid:" + deviceId);
-            row2.put(vidBtn);
-
-            JSONArray keyboardRows = new JSONArray();
-            keyboardRows.put(row1);
-            keyboardRows.put(row2);
-
-            JSONObject replyMarkup = new JSONObject();
-            replyMarkup.put("inline_keyboard", keyboardRows);
-            payload.put("reply_markup", replyMarkup);
-
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(10000);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            conn.getResponseCode();
-        } catch (Exception ignored) {
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
     }
 
     private void sendPlainMessage(String text) {
