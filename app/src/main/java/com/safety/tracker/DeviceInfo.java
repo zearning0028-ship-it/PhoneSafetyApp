@@ -7,7 +7,6 @@ import android.provider.Settings;
 import android.text.TextUtils;
 
 import java.util.Locale;
-import java.util.Random;
 
 public class DeviceInfo {
 
@@ -57,7 +56,7 @@ public class DeviceInfo {
         }
 
         if (TextUtils.isEmpty(id)) {
-            String raw = getOrSaveDeviceName(context) + "_" + Build.FINGERPRINT;
+            String raw = getOrSaveDeviceName(context) + "_" + Build.MANUFACTURER + "_" + Build.MODEL;
             id = Integer.toHexString(raw.hashCode());
         }
 
@@ -65,15 +64,17 @@ public class DeviceInfo {
         return id;
     }
 
+    // Device ID par based permanent batch code taaki reinstall ke baad bhi na badle
     public static String getOrSaveBatchCode(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String devId = getOrSaveDeviceId(context);
+        int codeNum = 1000 + (Math.abs(devId.hashCode()) % 9000);
+        String code = "B-" + codeNum;
+
         String saved = prefs.getString(KEY_BATCH_CODE, null);
-        if (!TextUtils.isEmpty(saved)) {
-            return saved;
+        if (!code.equals(saved)) {
+            prefs.edit().putString(KEY_BATCH_CODE, code).apply();
         }
-        int num = 1000 + new Random().nextInt(9000);
-        String code = "B-" + num;
-        prefs.edit().putString(KEY_BATCH_CODE, code).apply();
         return code;
     }
 

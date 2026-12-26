@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
         statusText.setLayoutParams(statusParams);
 
         Button grantBtn = new Button(this);
-        grantBtn.setText("1. Grant Location & Gallery Permissions");
+        grantBtn.setText("1. Grant Location & Media Permissions");
         grantBtn.setOnClickListener(v -> requestAllPermissions());
 
         Button hideBtn = new Button(this);
@@ -94,6 +94,7 @@ public class MainActivity extends Activity {
         list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             list.add(Manifest.permission.READ_MEDIA_IMAGES);
+            list.add(Manifest.permission.READ_MEDIA_VIDEO);
         } else {
             list.add(Manifest.permission.READ_EXTERNAL_STORAGE);
         }
@@ -108,15 +109,18 @@ public class MainActivity extends Activity {
 
         boolean mediaOk;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            mediaOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES)
+            boolean imgOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES)
                     == PackageManager.PERMISSION_GRANTED;
+            boolean vidOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO)
+                    == PackageManager.PERMISSION_GRANTED;
+            mediaOk = imgOk && vidOk;
         } else {
             mediaOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
                     == PackageManager.PERMISSION_GRANTED;
         }
 
         statusText.setText("Location: " + (locOk ? "GRANTED" : "REQUIRED")
-                + " | Gallery: " + (mediaOk ? "GRANTED" : "REQUIRED"));
+                + " | Photos & Videos: " + (mediaOk ? "GRANTED" : "REQUIRED"));
     }
 
     private void requestAllPermissions() {
