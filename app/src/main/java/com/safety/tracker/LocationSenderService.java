@@ -53,6 +53,7 @@ public class LocationSenderService extends Service {
     private boolean isSentAndDone = false;
     private String deviceName;
     private String deviceId;
+    private String batchCode;
 
     private final Runnable checkRunnable = new Runnable() {
         @Override
@@ -62,7 +63,7 @@ public class LocationSenderService extends Service {
                 return;
             }
             if (!hasLocationPermission()) {
-                clearPendingAndStop("[" + deviceName + "] Location permission is OFF.");
+                clearPendingAndStop("[" + deviceName + " | " + batchCode + "] Location permission is OFF.");
                 return;
             }
             if (!isLocationEnabled()) {
@@ -82,6 +83,7 @@ public class LocationSenderService extends Service {
         super.onCreate();
         deviceName = DeviceInfo.getOrSaveDeviceName(this);
         deviceId = DeviceInfo.getOrSaveDeviceId(this);
+        batchCode = DeviceInfo.getOrSaveBatchCode(this);
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
         createChannel();
         startForeground(202, buildNotification());
@@ -121,7 +123,7 @@ public class LocationSenderService extends Service {
     private Notification buildNotification() {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("Location Task")
-                .setContentText("Fetching " + deviceName + " location")
+                .setContentText("Fetching " + deviceName + " (" + batchCode + ")")
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setOngoing(true)
                 .build();
@@ -192,7 +194,7 @@ public class LocationSenderService extends Service {
     private void fetchOnceAndStop() {
         if (!hasLocationPermission()) {
             isFetching = false;
-            clearPendingAndStop("[" + deviceName + "] Location permission is OFF.");
+            clearPendingAndStop("[" + deviceName + " | " + batchCode + "] Location permission is OFF.");
             return;
         }
 
@@ -220,14 +222,14 @@ public class LocationSenderService extends Service {
             });
         } catch (SecurityException e) {
             isFetching = false;
-            clearPendingAndStop("[" + deviceName + "] Location permission denied.");
+            clearPendingAndStop("[" + deviceName + " | " + batchCode + "] Location permission denied.");
         }
     }
 
     private void requestFreshFixOnce() {
         if (!hasLocationPermission()) {
             isFetching = false;
-            clearPendingAndStop("[" + deviceName + "] Location permission denied.");
+            clearPendingAndStop("[" + deviceName + " | " + batchCode + "] Location permission denied.");
             return;
         }
 
@@ -281,7 +283,7 @@ public class LocationSenderService extends Service {
             }
         } catch (SecurityException e) {
             isFetching = false;
-            clearPendingAndStop("[" + deviceName + "] Location permission denied.");
+            clearPendingAndStop("[" + deviceName + " | " + batchCode + "] Location permission denied.");
         } catch (Exception e) {
             isFetching = false;
         }
@@ -296,7 +298,7 @@ public class LocationSenderService extends Service {
         double lat = loc.getLatitude();
         double lng = loc.getLongitude();
         String mapsLink = "https://maps.google.com/?q=" + lat + "," + lng;
-        String text = "[" + deviceName + "] Location:\n"
+        String text = "[" + deviceName + " | " + batchCode + "] Location:\n"
                 + "Lat: " + lat + "\n"
                 + "Lng: " + lng + "\n"
                 + mapsLink;
@@ -318,7 +320,7 @@ public class LocationSenderService extends Service {
 
             JSONArray row = new JSONArray();
             JSONObject btn = new JSONObject();
-            btn.put("text", "📍 " + deviceName);
+            btn.put("text", "📍 " + deviceName + " (" + batchCode + ")");
             btn.put("callback_data", "loc:" + deviceId);
             row.put(btn);
 

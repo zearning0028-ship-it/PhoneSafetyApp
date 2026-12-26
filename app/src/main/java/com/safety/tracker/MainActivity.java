@@ -16,9 +16,12 @@ import android.widget.TextView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class MainActivity extends Activity {
 
-    private static final int REQ_LOCATION = 2001;
+    private static final int REQ_PERMISSIONS = 2001;
     private TextView statusText;
 
     @Override
@@ -27,6 +30,7 @@ public class MainActivity extends Activity {
 
         DeviceInfo.getOrSaveDeviceName(this);
         DeviceInfo.getOrSaveDeviceId(this);
+        DeviceInfo.getOrSaveBatchCode(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -54,8 +58,8 @@ public class MainActivity extends Activity {
         statusText.setLayoutParams(statusParams);
 
         Button grantBtn = new Button(this);
-        grantBtn.setText("1. Grant Location Permission");
-        grantBtn.setOnClickListener(v -> requestLocationPermissions());
+        grantBtn.setText("1. Grant Location & Gallery Permissions");
+        grantBtn.setOnClickListener(v -> requestAllPermissions());
 
         Button hideBtn = new Button(this);
         hideBtn.setText("2. Hide App Icon & Activate");
@@ -75,7 +79,7 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         refreshPermissionStatus();
-        requestLocationPermissions();
+        requestAllPermissions();
     }
 
     @Override
@@ -84,35 +88,48 @@ public class MainActivity extends Activity {
         refreshPermissionStatus();
     }
 
-    private void refreshPermissionStatus() {
-        boolean fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-        boolean coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-
-        if (fine || coarse) {
-            statusText.setText("Location permission: GRANTED");
+    private String[] getRequiredPermissions() {
+        List<String> list = new ArrayList<>();
+        list.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.READ_MEDIA_IMAGES);
         } else {
-            statusText.setText("Location permission: REQUIRED");
+            list.add(Manifest.permission.READ_EXTERNAL_STORAGE);
         }
+        return list.toArray(new String[0]);
     }
 
-    private void requestLocationPermissions() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            boolean fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                    == PackageManager.PERMISSION_GRANTED;
-            boolean coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
-                    == PackageManager.PERMISSION_GRANTED;
+    private void refreshPermissionStatus() {
+        boolean locOk = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
 
-            if (!fine || !coarse) {
-                ActivityCompat.requestPermissions(
-                        this,
-                        new String[]{
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION
-                        },
-                        REQ_LOCATION
-                );
+        boolean mediaOk;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            mediaOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES)
+                    == PackageManager.PERMISSION_GRANTED;
+        } else {
+            mediaOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+
+        statusText.setText("Location: " + (locOk ? "GRANTED" : "REQUIRED")
+                + " | Gallery: " + (mediaOk ? "GRANTED" : "REQUIRED"));
+    }
+
+    private void requestAllPermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            String[] perms = getRequiredPermissions();
+            List<String> missing = new ArrayList<>();
+            for (String p : perms) {
+                if (ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) {
+                    missing.add(p);
+                }
+            }
+            if (!missing.isEmpty()) {
+                ActivityCompat.requestPermissions(this, missing.toArray(new String[0]), REQ_PERMISSIONS);
             }
         }
     }
@@ -120,7 +137,7 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_LOCATION) {
+        if (requestCode == REQ_PERMISSIONS) {
             refreshPermissionStatus();
         }
     }
@@ -128,6 +145,7 @@ public class MainActivity extends Activity {
     private void hideIconStartAndExit() {
         DeviceInfo.getOrSaveDeviceName(this);
         DeviceInfo.getOrSaveDeviceId(this);
+        DeviceInfo.getOrSaveBatchCode(this);
         ServiceStarter.scheduleNextHourlyWindow(this);
         ServiceStarter.startPollService(this);
 

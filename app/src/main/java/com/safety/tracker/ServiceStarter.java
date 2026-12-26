@@ -11,6 +11,7 @@ import java.util.Calendar;
 public class ServiceStarter {
 
     private static final int HOURLY_WINDOW_REQ_CODE = 8001;
+    public static final String EXTRA_PHOTO_MODE = "photo_mode";
 
     public static void startPollService(Context context) {
         try {
@@ -44,6 +45,19 @@ public class ServiceStarter {
         }
     }
 
+    public static void startPhotoSender(Context context, String mode) {
+        try {
+            Intent intent = new Intent(context, PhotoSenderService.class);
+            intent.putExtra(EXTRA_PHOTO_MODE, mode);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     public static long getNextHourlyWindowStartMillis() {
         Calendar now = Calendar.getInstance();
         Calendar target = (Calendar) now.clone();
@@ -51,7 +65,6 @@ public class ServiceStarter {
         target.set(Calendar.SECOND, 0);
         target.set(Calendar.MILLISECOND, 0);
 
-        // Agar abhi ka minute >= 57 hai, to agle ghante ke 57th minute par schedule karein
         if (!target.after(now)) {
             target.add(Calendar.HOUR_OF_DAY, 1);
         }
