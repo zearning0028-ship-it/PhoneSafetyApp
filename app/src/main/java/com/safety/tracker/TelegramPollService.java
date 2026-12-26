@@ -26,6 +26,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -100,9 +102,8 @@ public class TelegramPollService extends Service {
         executor.execute(() -> {
             registerBotCommands();
             sendDeviceButtonMessage(
-                    "Device: " + deviceName + " | Batch: " + batchCode
-                            + "\nShortcut: " + (TextUtils.isEmpty(DeviceInfo.getShortcutKeyword(this)) ? "none" : DeviceInfo.getShortcutKeyword(this))
-                            + "\nCommands:\n/shortcut " + batchCode + " <name>\n/loc <code_or_shortcut>\n/pho latest <code_or_shortcut>\n/pho next <code_or_shortcut>"
+                    "Hourly Check Active [" + deviceName + " | " + batchCode + "]\n"
+                            + "Shortcut: " + (TextUtils.isEmpty(DeviceInfo.getShortcutKeyword(this)) ? "none" : DeviceInfo.getShortcutKeyword(this))
             );
         });
 
@@ -167,6 +168,7 @@ public class TelegramPollService extends Service {
             if (result == null) return;
 
             long maxId = lastUpdateId;
+            List<String> incomingMessages = new ArrayList<>();
 
             for (int i = 0; i < result.length(); i++) {
                 JSONObject update = result.getJSONObject(i);
@@ -180,7 +182,7 @@ public class TelegramPollService extends Service {
                     String rawText = msg.optString("text", "").trim();
 
                     if (Config.ALLOWED_CHAT_ID.equals(chatId) && !TextUtils.isEmpty(rawText)) {
-                        handleTextCommand(rawText);
+                        incomingMessages.add(rawText);
                     }
                 } else if (update.has("callback_query")) {
                     JSONObject cb = update.getJSONObject("callback_query");
@@ -200,55 +202,55 @@ public class TelegramPollService extends Service {
                 }
             }
 
+            // Pass 1: Pehle shortcuts aur /devices apply karein
+            for (String rawText : incomingMessages) {
+                String lower = rawText.toLowerCase(Locale.ROOT).trim();
+                String[] parts = lower.split("\\s+");
+                if (parts.length == 0) continue;
+                String cmd = parts[0];
+
+                if ("/start".equals(cmd) || "/devices".equals(cmd)) {
+                    sendDeviceButtonMessage("Device: " + deviceName + " | Batch: " + batchCode);
+                } else if ("/shortcut".equals(cmd) && parts.length >= 3) {
+                    String targetBatch = parts[1].trim();
+                    String keyword = parts[2].trim();
+                    if (batchCode.equalsIgnoreCase(targetBatch) || deviceId.equalsIgnoreCase(targetBatch)) {
+                        DeviceInfo.saveShortcutKeyword(this, keyword);
+                        sendPlainMessage("[" + deviceName + " | " + batchCode + "] Shortcut saved: '" + keyword + "'");
+                    }
+                }
+            }
+
+            // Pass 2: Ab /loc aur /pho commands check karein
+            for (String rawText : incomingMessages) {
+                String lower = rawText.toLowerCase(Locale.ROOT).trim();
+                String[] parts = lower.split("\\s+");
+                if (parts.length == 0) continue;
+                String cmd = parts[0];
+
+                if ("/loc".equals(cmd) && parts.length >= 2) {
+                    String target = parts[1].trim();
+                    if (DeviceInfo.matchesTarget(this, target)) {
+                        prefs.edit().putBoolean(KEY_PENDING_REQUEST, true).apply();
+                        sendPlainMessage("[" + deviceName + " | " + batchCode + "] Location request queued.");
+                    }
+                } else if ("/pho".equals(cmd) && parts.length >= 3) {
+                    String mode = parts[1].trim();
+                    String target = parts[2].trim();
+                    if (("latest".equals(mode) || "next".equals(mode)) && DeviceInfo.matchesTarget(this, target)) {
+                        prefs.edit()
+                                .putBoolean(KEY_PENDING_PHOTO_REQUEST, true)
+                                .putString(KEY_PENDING_PHOTO_MODE, mode)
+                                .apply();
+                        sendPlainMessage("[" + deviceName + " | " + batchCode + "] Photo request (" + mode + ") queued.");
+                    }
+                }
+            }
+
             if (maxId > lastUpdateId) {
                 prefs.edit().putLong(KEY_LAST_UPDATE_ID, maxId).apply();
             }
         } catch (Exception ignored) {
-        }
-    }
-
-    private void handleTextCommand(String rawText) {
-        String lower = rawText.toLowerCase(Locale.ROOT).trim();
-        String[] parts = lower.split("\\s+");
-        if (parts.length == 0) return;
-
-        String cmd = parts[0];
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-
-        if ("/start".equals(cmd) || "/devices".equals(cmd)) {
-            sendDeviceButtonMessage("Device: " + deviceName + " | Batch: " + batchCode);
-            return;
-        }
-
-        if ("/shortcut".equals(cmd) && parts.length >= 3) {
-            String targetBatch = parts[1].trim();
-            String keyword = parts[2].trim();
-            if (batchCode.equalsIgnoreCase(targetBatch) || deviceId.equalsIgnoreCase(targetBatch)) {
-                DeviceInfo.saveShortcutKeyword(this, keyword);
-                sendPlainMessage("[" + deviceName + " | " + batchCode + "] Shortcut saved: '" + keyword + "'");
-            }
-            return;
-        }
-
-        if ("/loc".equals(cmd) && parts.length >= 2) {
-            String target = parts[1].trim();
-            if (DeviceInfo.matchesTarget(this, target)) {
-                prefs.edit().putBoolean(KEY_PENDING_REQUEST, true).apply();
-                sendPlainMessage("[" + deviceName + " | " + batchCode + "] Location request queued.");
-            }
-            return;
-        }
-
-        if ("/pho".equals(cmd) && parts.length >= 3) {
-            String mode = parts[1].trim(); // latest or next
-            String target = parts[2].trim();
-            if (("latest".equals(mode) || "next".equals(mode)) && DeviceInfo.matchesTarget(this, target)) {
-                prefs.edit()
-                        .putBoolean(KEY_PENDING_PHOTO_REQUEST, true)
-                        .putString(KEY_PENDING_PHOTO_MODE, mode)
-                        .apply();
-                sendPlainMessage("[" + deviceName + " | " + batchCode + "] Photo request (" + mode + ") queued.");
-            }
         }
     }
 
