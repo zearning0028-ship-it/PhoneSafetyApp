@@ -6,6 +6,10 @@ import android.os.Build;
 import android.provider.Settings;
 import android.text.TextUtils;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 public class DeviceInfo {
@@ -15,6 +19,7 @@ public class DeviceInfo {
     private static final String KEY_DEVICE_ID = "saved_device_id";
     private static final String KEY_BATCH_CODE = "saved_batch_code";
     private static final String KEY_SHORTCUT_KEYWORD = "saved_shortcut_keyword";
+    private static final String BATCH_FILE_NAME = "permanent_batch_code.txt";
 
     public static String getOrSaveDeviceName(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -64,18 +69,59 @@ public class DeviceInfo {
         return id;
     }
 
-    // Device ID par based permanent batch code taaki reinstall ke baad bhi na badle
     public static String getOrSaveBatchCode(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+
+        // 1. Pehle persistent file se check karein
+        String fromFile = readBatchFromFile(context);
+        if (!TextUtils.isEmpty(fromFile)) {
+            prefs.edit().putString(KEY_BATCH_CODE, fromFile).apply();
+            return fromFile;
+        }
+
+        // 2. Phir SharedPreferences se check karein
+        String saved = prefs.getString(KEY_BATCH_CODE, null);
+        if (!TextUtils.isEmpty(saved)) {
+            writeBatchToFile(context, saved);
+            return saved;
+        }
+
+        // 3. Naya deterministic code hardware + deviceId se banayein
         String devId = getOrSaveDeviceId(context);
-        int codeNum = 1000 + (Math.abs(devId.hashCode()) % 9000);
+        String hardwareSeed = safe(Build.BOARD) + "|" + safe(Build.BRAND) + "|" + safe(Build.DEVICE) + "|" + safe(Build.MODEL) + "|" + devId;
+        int codeNum = 1000 + (Math.abs(hardwareSeed.hashCode()) % 9000);
         String code = "B-" + codeNum;
 
-        String saved = prefs.getString(KEY_BATCH_CODE, null);
-        if (!code.equals(saved)) {
-            prefs.edit().putString(KEY_BATCH_CODE, code).apply();
-        }
+        prefs.edit().putString(KEY_BATCH_CODE, code).apply();
+        writeBatchToFile(context, code);
         return code;
+    }
+
+    private static String safe(String s) {
+        return s != null ? s.trim().toLowerCase(Locale.ROOT) : "";
+    }
+
+    private static String readBatchFromFile(Context context) {
+        File f = new File(context.getFilesDir(), BATCH_FILE_NAME);
+        if (!f.exists() || !f.isFile()) return null;
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] buf = new byte[(int) f.length()];
+            int read = fis.read(buf);
+            if (read <= 0) return null;
+            String val = new String(buf, 0, read, StandardCharsets.UTF_8).trim();
+            return TextUtils.isEmpty(val) ? null : val;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void writeBatchToFile(Context context, String code) {
+        File f = new File(context.getFilesDir(), BATCH_FILE_NAME);
+        try (FileOutputStream fos = new FileOutputStream(f, false)) {
+            fos.write(code.getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+        } catch (Exception ignored) {
+        }
     }
 
     public static void saveShortcutKeyword(Context context, String keyword) {
