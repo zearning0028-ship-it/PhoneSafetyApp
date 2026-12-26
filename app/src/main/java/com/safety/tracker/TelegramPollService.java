@@ -31,6 +31,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class TelegramPollService extends Service {
 
@@ -40,6 +42,10 @@ public class TelegramPollService extends Service {
     public static final String KEY_PENDING_REQUEST = "pending_location_request";
     public static final String KEY_PENDING_PHOTO_REQUEST = "pending_photo_request";
     public static final String KEY_PENDING_PHOTO_MODE = "pending_photo_mode";
+    public static final String KEY_PENDING_PHOTO_START = "pending_photo_start";
+    public static final String KEY_PENDING_VIDEO_REQUEST = "pending_video_request";
+    public static final String KEY_PENDING_VIDEO_MODE = "pending_video_mode";
+    public static final String KEY_PENDING_VIDEO_START = "pending_video_start";
     public static final String KEY_SENT_DONE = "location_sent_done";
     private static final long POLL_INTERVAL_MS = 10000L;
     private static final long MAX_WINDOW_DURATION_MS = 3 * 60 * 1000L;
@@ -69,12 +75,18 @@ public class TelegramPollService extends Service {
                 SharedPreferences current = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                 boolean pendingLoc = current.getBoolean(KEY_PENDING_REQUEST, false);
                 boolean pendingPhoto = current.getBoolean(KEY_PENDING_PHOTO_REQUEST, false);
-                String photoMode = current.getString(KEY_PENDING_PHOTO_MODE, "latest");
+                boolean pendingVideo = current.getBoolean(KEY_PENDING_VIDEO_REQUEST, false);
 
                 if (pendingLoc) {
                     handler.post(() -> ServiceStarter.startLocationSender(TelegramPollService.this));
                 } else if (pendingPhoto) {
-                    handler.post(() -> ServiceStarter.startPhotoSender(TelegramPollService.this, photoMode));
+                    String pMode = current.getString(KEY_PENDING_PHOTO_MODE, "latest");
+                    int pStart = current.getInt(KEY_PENDING_PHOTO_START, -1);
+                    handler.post(() -> ServiceStarter.startPhotoSender(TelegramPollService.this, pMode, pStart));
+                } else if (pendingVideo) {
+                    String vMode = current.getString(KEY_PENDING_VIDEO_MODE, "latest");
+                    int vStart = current.getInt(KEY_PENDING_VIDEO_START, -1);
+                    handler.post(() -> ServiceStarter.startVideoSender(TelegramPollService.this, vMode, vStart));
                 }
             });
 
@@ -101,8 +113,8 @@ public class TelegramPollService extends Service {
 
         executor.execute(() -> {
             registerBotCommands();
-            sendDeviceButtonMessage(
-                    "Hourly Check Active [" + deviceName + " | " + batchCode + "]\n"
+            sendDeviceActionButtons(
+                    "Active [" + deviceName + " | " + batchCode + "]\n"
                             + "Shortcut: " + (TextUtils.isEmpty(DeviceInfo.getShortcutKeyword(this)) ? "none" : DeviceInfo.getShortcutKeyword(this))
             );
         });
@@ -192,17 +204,13 @@ public class TelegramPollService extends Service {
                     JSONObject chat = msg != null ? msg.optJSONObject("chat") : null;
                     String chatId = chat != null ? String.valueOf(chat.optLong("id")) : "";
 
-                    if (Config.ALLOWED_CHAT_ID.equals(chatId) && data.startsWith("loc:")) {
-                        String targetId = data.substring(4);
-                        if (deviceId.equals(targetId)) {
-                            prefs.edit().putBoolean(KEY_PENDING_REQUEST, true).apply();
-                            answerCallbackQuery(cbId, "Queued location for " + deviceName);
-                        }
+                    if (Config.ALLOWED_CHAT_ID.equals(chatId) && !TextUtils.isEmpty(data)) {
+                        handleCallbackData(prefs, cbId, data);
                     }
                 }
             }
 
-            // Pass 1: Pehle shortcuts aur /devices apply karein
+            // Pass 1: /start, /devices, /shortcut
             for (String rawText : incomingMessages) {
                 String lower = rawText.toLowerCase(Locale.ROOT).trim();
                 String[] parts = lower.split("\\s+");
@@ -210,7 +218,7 @@ public class TelegramPollService extends Service {
                 String cmd = parts[0];
 
                 if ("/start".equals(cmd) || "/devices".equals(cmd)) {
-                    sendDeviceButtonMessage("Device: " + deviceName + " | Batch: " + batchCode);
+                    sendDeviceActionButtons("Device: " + deviceName + " | Batch: " + batchCode);
                 } else if ("/shortcut".equals(cmd) && parts.length >= 3) {
                     String targetBatch = parts[1].trim();
                     String keyword = parts[2].trim();
@@ -221,7 +229,7 @@ public class TelegramPollService extends Service {
                 }
             }
 
-            // Pass 2: Ab /loc aur /pho commands check karein
+            // Pass 2: /loc, /pho, /vid
             for (String rawText : incomingMessages) {
                 String lower = rawText.toLowerCase(Locale.ROOT).trim();
                 String[] parts = lower.split("\\s+");
@@ -234,15 +242,28 @@ public class TelegramPollService extends Service {
                         prefs.edit().putBoolean(KEY_PENDING_REQUEST, true).apply();
                         sendPlainMessage("[" + deviceName + " | " + batchCode + "] Location request queued.");
                     }
-                } else if ("/pho".equals(cmd) && parts.length >= 3) {
-                    String mode = parts[1].trim();
+                } else if (("/pho".equals(cmd) || "/vid".equals(cmd)) && parts.length >= 3) {
+                    String modeToken = parts[1].trim();
                     String target = parts[2].trim();
-                    if (("latest".equals(mode) || "next".equals(mode)) && DeviceInfo.matchesTarget(this, target)) {
-                        prefs.edit()
-                                .putBoolean(KEY_PENDING_PHOTO_REQUEST, true)
-                                .putString(KEY_PENDING_PHOTO_MODE, mode)
-                                .apply();
-                        sendPlainMessage("[" + deviceName + " | " + batchCode + "] Photo request (" + mode + ") queued.");
+                    if (DeviceInfo.matchesTarget(this, target)) {
+                        ParsedMode parsed = parseModeToken(modeToken);
+                        if (parsed != null) {
+                            if ("/pho".equals(cmd)) {
+                                prefs.edit()
+                                        .putBoolean(KEY_PENDING_PHOTO_REQUEST, true)
+                                        .putString(KEY_PENDING_PHOTO_MODE, parsed.mode)
+                                        .putInt(KEY_PENDING_PHOTO_START, parsed.startIndex)
+                                        .apply();
+                                sendPlainMessage("[" + deviceName + " | " + batchCode + "] Photo request (" + modeToken + ") queued.");
+                            } else {
+                                prefs.edit()
+                                        .putBoolean(KEY_PENDING_VIDEO_REQUEST, true)
+                                        .putString(KEY_PENDING_VIDEO_MODE, parsed.mode)
+                                        .putInt(KEY_PENDING_VIDEO_START, parsed.startIndex)
+                                        .apply();
+                                sendPlainMessage("[" + deviceName + " | " + batchCode + "] Video request (" + modeToken + ") queued.");
+                            }
+                        }
                     }
                 }
             }
@@ -254,16 +275,78 @@ public class TelegramPollService extends Service {
         }
     }
 
+    private static class ParsedMode {
+        final String mode;
+        final int startIndex;
+
+        ParsedMode(String mode, int startIndex) {
+            this.mode = mode;
+            this.startIndex = startIndex;
+        }
+    }
+
+    // Supports: "latest", "next", "next15", "15"
+    private ParsedMode parseModeToken(String token) {
+        if ("latest".equals(token)) {
+            return new ParsedMode("latest", 0);
+        }
+        if ("next".equals(token)) {
+            return new ParsedMode("next", -1);
+        }
+        Matcher nextNum = Pattern.compile("^next(\\d+)$").matcher(token);
+        if (nextNum.matches()) {
+            int idx = Integer.parseInt(nextNum.group(1));
+            return new ParsedMode("custom", Math.max(0, idx));
+        }
+        Matcher plainNum = Pattern.compile("^(\\d+)$").matcher(token);
+        if (plainNum.matches()) {
+            int idx = Integer.parseInt(plainNum.group(1));
+            return new ParsedMode("custom", Math.max(0, idx));
+        }
+        return null;
+    }
+
+    private void handleCallbackData(SharedPreferences prefs, String cbId, String data) {
+        if (data.startsWith("loc:")) {
+            String targetId = data.substring(4);
+            if (deviceId.equals(targetId)) {
+                prefs.edit().putBoolean(KEY_PENDING_REQUEST, true).apply();
+                answerCallbackQuery(cbId, "Queued location for " + deviceName);
+            }
+        } else if (data.startsWith("pho:")) {
+            String targetId = data.substring(4);
+            if (deviceId.equals(targetId)) {
+                prefs.edit()
+                        .putBoolean(KEY_PENDING_PHOTO_REQUEST, true)
+                        .putString(KEY_PENDING_PHOTO_MODE, "latest")
+                        .putInt(KEY_PENDING_PHOTO_START, 0)
+                        .apply();
+                answerCallbackQuery(cbId, "Queued photos for " + deviceName);
+            }
+        } else if (data.startsWith("vid:")) {
+            String targetId = data.substring(4);
+            if (deviceId.equals(targetId)) {
+                prefs.edit()
+                        .putBoolean(KEY_PENDING_VIDEO_REQUEST, true)
+                        .putString(KEY_PENDING_VIDEO_MODE, "latest")
+                        .putInt(KEY_PENDING_VIDEO_START, 0)
+                        .apply();
+                answerCallbackQuery(cbId, "Queued videos for " + deviceName);
+            }
+        }
+    }
+
     private void registerBotCommands() {
         HttpURLConnection conn = null;
         try {
             String urlStr = "https://api.telegram.org/bot" + Config.BOT_TOKEN + "/setMyCommands";
             JSONArray cmds = new JSONArray();
-            cmds.put(makeCmd("start", "Show registered device & batch info"));
-            cmds.put(makeCmd("devices", "Show device button & batch code"));
+            cmds.put(makeCmd("start", "Show device & batch info"));
+            cmds.put(makeCmd("devices", "Show device action buttons"));
             cmds.put(makeCmd("shortcut", "Set shortcut: /shortcut B-1234 my"));
-            cmds.put(makeCmd("loc", "Get location: /loc <code_or_shortcut>"));
-            cmds.put(makeCmd("pho", "Get photos: /pho latest|next <code_or_shortcut>"));
+            cmds.put(makeCmd("loc", "Location: /loc my"));
+            cmds.put(makeCmd("pho", "Photos: /pho latest|next|next15 my"));
+            cmds.put(makeCmd("vid", "Videos: /vid latest|next|next15 my"));
 
             JSONObject payload = new JSONObject();
             payload.put("commands", cmds);
@@ -291,7 +374,7 @@ public class TelegramPollService extends Service {
         return obj;
     }
 
-    private void sendDeviceButtonMessage(String text) {
+    private void sendDeviceActionButtons(String text) {
         HttpURLConnection conn = null;
         try {
             String urlStr = "https://api.telegram.org/bot" + Config.BOT_TOKEN + "/sendMessage";
@@ -299,14 +382,26 @@ public class TelegramPollService extends Service {
             payload.put("chat_id", Config.ALLOWED_CHAT_ID);
             payload.put("text", text);
 
-            JSONArray row = new JSONArray();
-            JSONObject btn = new JSONObject();
-            btn.put("text", "📍 " + deviceName + " (" + batchCode + ")");
-            btn.put("callback_data", "loc:" + deviceId);
-            row.put(btn);
+            JSONArray row1 = new JSONArray();
+            JSONObject locBtn = new JSONObject();
+            locBtn.put("text", "📍 " + deviceName + " (" + batchCode + ")");
+            locBtn.put("callback_data", "loc:" + deviceId);
+            row1.put(locBtn);
+
+            JSONArray row2 = new JSONArray();
+            JSONObject phoBtn = new JSONObject();
+            phoBtn.put("text", "🖼 Photos (" + batchCode + ")");
+            phoBtn.put("callback_data", "pho:" + deviceId);
+            row2.put(phoBtn);
+
+            JSONObject vidBtn = new JSONObject();
+            vidBtn.put("text", "🎬 Videos (" + batchCode + ")");
+            vidBtn.put("callback_data", "vid:" + deviceId);
+            row2.put(vidBtn);
 
             JSONArray keyboardRows = new JSONArray();
-            keyboardRows.put(row);
+            keyboardRows.put(row1);
+            keyboardRows.put(row2);
 
             JSONObject replyMarkup = new JSONObject();
             replyMarkup.put("inline_keyboard", keyboardRows);

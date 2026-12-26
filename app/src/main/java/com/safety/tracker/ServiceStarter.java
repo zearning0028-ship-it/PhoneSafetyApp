@@ -11,7 +11,8 @@ import java.util.Calendar;
 public class ServiceStarter {
 
     private static final int HOURLY_WINDOW_REQ_CODE = 8001;
-    public static final String EXTRA_PHOTO_MODE = "photo_mode";
+    public static final String EXTRA_MEDIA_MODE = "media_mode";
+    public static final String EXTRA_START_INDEX = "start_index";
 
     public static void startPollService(Context context) {
         try {
@@ -45,10 +46,25 @@ public class ServiceStarter {
         }
     }
 
-    public static void startPhotoSender(Context context, String mode) {
+    public static void startPhotoSender(Context context, String mode, int startIndex) {
         try {
             Intent intent = new Intent(context, PhotoSenderService.class);
-            intent.putExtra(EXTRA_PHOTO_MODE, mode);
+            intent.putExtra(EXTRA_MEDIA_MODE, mode);
+            intent.putExtra(EXTRA_START_INDEX, startIndex);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void startVideoSender(Context context, String mode, int startIndex) {
+        try {
+            Intent intent = new Intent(context, VideoSenderService.class);
+            intent.putExtra(EXTRA_MEDIA_MODE, mode);
+            intent.putExtra(EXTRA_START_INDEX, startIndex);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
             } else {
