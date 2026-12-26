@@ -51,7 +51,7 @@ public class TelegramPollService extends Service {
     private static final long POLL_INTERVAL_MS = 5000L;
     private static final long IDLE_CHECK_WINDOW_MS = 30_000L;
     private static final long MAX_TASK_SESSION_MS = 10 * 60_000L;
-    private static final long STALE_UPDATE_AGE_SEC = 600L; // 10 minutes
+    private static final long STALE_UPDATE_AGE_SEC = 600L;
 
     private static class IncomingUpdateItem {
         final long updateId;
