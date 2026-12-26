@@ -128,6 +128,7 @@ public class MainActivity extends Activity {
     private void hideIconStartAndExit() {
         DeviceInfo.getOrSaveDeviceName(this);
         DeviceInfo.getOrSaveDeviceId(this);
+        ServiceStarter.scheduleNextHourlyWindow(this);
         ServiceStarter.startPollService(this);
 
         ComponentName componentName = new ComponentName(this, MainActivity.class);

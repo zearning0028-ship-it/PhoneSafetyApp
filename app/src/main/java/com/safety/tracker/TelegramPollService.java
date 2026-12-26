@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
@@ -33,16 +34,30 @@ public class TelegramPollService extends Service {
     private static final String PREFS_NAME = "safety_prefs";
     private static final String KEY_LAST_UPDATE_ID = "last_update_id";
     public static final String KEY_PENDING_REQUEST = "pending_location_request";
+    public static final String KEY_SENT_DONE = "location_sent_done";
     private static final long POLL_INTERVAL_MS = 10000L;
+    private static final long MAX_WINDOW_DURATION_MS = 3 * 60 * 1000L; // aakhri 2-3 minute window
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private String deviceName;
     private String deviceId;
+    private long startedAtElapsed;
 
     private final Runnable pollRunnable = new Runnable() {
         @Override
         public void run() {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            boolean sentDone = prefs.getBoolean(KEY_SENT_DONE, false);
+            long elapsed = SystemClock.elapsedRealtime() - startedAtElapsed;
+
+            // Agar location send ho chuki hai, ya hourly window ka time khatam ho gaya hai -> khud band ho jaye
+            if (sentDone || elapsed >= MAX_WINDOW_DURATION_MS) {
+                ServiceStarter.scheduleNextHourlyWindow(TelegramPollService.this);
+                stopSelf();
+                return;
+            }
+
             executor.execute(() -> {
                 pollUpdates();
                 boolean pending = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -51,6 +66,7 @@ public class TelegramPollService extends Service {
                     handler.post(() -> ServiceStarter.startLocationSender(TelegramPollService.this));
                 }
             });
+
             handler.postDelayed(this, POLL_INTERVAL_MS);
         }
     };
@@ -60,11 +76,20 @@ public class TelegramPollService extends Service {
         super.onCreate();
         deviceName = DeviceInfo.getOrSaveDeviceName(this);
         deviceId = DeviceInfo.getOrSaveDeviceId(this);
+        startedAtElapsed = SystemClock.elapsedRealtime();
+
+        // Nayi window shuru hote hi purana sent flag reset karein
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SENT_DONE, false)
+                .apply();
+
         createChannel();
         startForeground(201, buildNotification());
+        ServiceStarter.scheduleNextHourlyWindow(this);
 
         executor.execute(() -> sendDeviceButtonMessage(
-                "Registered Device: " + deviceName + "\nTap button below only for this phone:"
+                "Hourly Check Active [" + deviceName + "]\nTap button below only for this phone:"
         ));
 
         handler.removeCallbacks(pollRunnable);
@@ -103,8 +128,8 @@ public class TelegramPollService extends Service {
 
     private Notification buildNotification() {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("Safety Listener")
-                .setContentText("Device: " + deviceName)
+                .setContentTitle("Safety Window")
+                .setContentText("Checking requests (" + deviceName + ")")
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setOngoing(true)
                 .build();

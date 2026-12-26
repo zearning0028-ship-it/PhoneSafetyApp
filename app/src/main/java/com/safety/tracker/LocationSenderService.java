@@ -58,7 +58,7 @@ public class LocationSenderService extends Service {
         @Override
         public void run() {
             if (isSentAndDone) {
-                stopSelf();
+                stopAllAndScheduleNextHour();
                 return;
             }
             if (!hasLocationPermission()) {
@@ -127,9 +127,18 @@ public class LocationSenderService extends Service {
                 .build();
     }
 
-    private void setPendingFalse() {
+    private void markDoneAndClearPending() {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        prefs.edit().putBoolean(TelegramPollService.KEY_PENDING_REQUEST, false).apply();
+        prefs.edit()
+                .putBoolean(TelegramPollService.KEY_PENDING_REQUEST, false)
+                .putBoolean(TelegramPollService.KEY_SENT_DONE, true)
+                .apply();
+    }
+
+    private void stopAllAndScheduleNextHour() {
+        ServiceStarter.scheduleNextHourlyWindow(this);
+        ServiceStarter.stopPollService(this);
+        stopSelf();
     }
 
     private boolean isLocationEnabled() {
@@ -158,10 +167,10 @@ public class LocationSenderService extends Service {
     private void clearPendingAndStop(String message) {
         if (isSentAndDone) return;
         isSentAndDone = true;
-        setPendingFalse();
+        markDoneAndClearPending();
         executor.execute(() -> {
             sendTelegramMessageWithButton(message);
-            handler.post(this::stopSelf);
+            handler.post(this::stopAllAndScheduleNextHour);
         });
     }
 
@@ -282,7 +291,7 @@ public class LocationSenderService extends Service {
         if (isSentAndDone) return;
         isSentAndDone = true;
         isFetching = false;
-        setPendingFalse();
+        markDoneAndClearPending();
 
         double lat = loc.getLatitude();
         double lng = loc.getLongitude();
@@ -295,7 +304,7 @@ public class LocationSenderService extends Service {
         executor.execute(() -> {
             sendTelegramMessageWithButton(text);
             handler.removeCallbacks(checkRunnable);
-            handler.post(this::stopSelf);
+            handler.post(this::stopAllAndScheduleNextHour);
         });
     }
 
